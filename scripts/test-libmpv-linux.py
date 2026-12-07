@@ -41,11 +41,13 @@ def smoke_test(library, source):
         raise RuntimeError("mpv_create failed")
     try:
         for key, value in {
-            "config": "no", "load-scripts": "no", "vid": "no", "vo": "null",
+            "config": "no", "vid": "no", "vo": "null",
             "ao": "null", "idle": "yes", "terminal": "yes", "speed": "1.25",
             "af": "scaletempo,lavfi=[equalizer=f=1000:t=q:w=1:g=3,aresample=48000]",
         }.items():
-            check(lib.mpv_set_option_string(ctx, key.encode(), value.encode()))
+            result = lib.mpv_set_option_string(ctx, key.encode(), value.encode())
+            if result < 0:
+                raise RuntimeError(f"Option {key}={value}: {lib.mpv_error_string(result).decode()}")
         check(lib.mpv_initialize(ctx))
         check(lib.mpv_command(ctx, (c.c_char_p * 3)(b"loadfile", str(source).encode(), None)))
         deadline = time.monotonic() + 20
