@@ -1,0 +1,90 @@
+name: Build Linux playback bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: New release tag (for example v1)
+        required: true
+        default: v1
+        type: string
+  push:
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-audio-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      LASTWAVE_NATIVE_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config nasm meson ninja-build curl ca-certificates \
+            xz-utils python3 patchelf binutils libssl-dev zlib1g-dev \
+            libass-dev libplacebo-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            ffmpeg
+
+      - uses: actions/cache@v4
+        with:
+          path: target/native-audio/downloads
+          key: source-archives-${{ hashFiles('scripts/build-libmpv-linux.sh') }}
+
+      - name: Build pinned FFmpeg and libmpv
+        run: bash scripts/build-libmpv-linux.sh
+
+      - name: Package shared libraries
+        run: |
+          export PKG_CONFIG_PATH="$GITHUB_WORKSPACE/target/native-audio/install/lib/pkgconfig"
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-audio/install/lib"
+          bash scripts/package-libmpv-linux.sh
+
+      - name: Test packaged audio decoding and filters
+        run: |
+          mkdir -p target/test-audio
+          ffmpeg -v error -f lavfi -i 'sine=frequency=440:duration=1' -y target/test-audio/tone.wav
+          ffmpeg -v error -i target/test-audio/tone.wav -c:a aac -y target/test-audio/tone.m4a
+          ffmpeg -v error -i target/test-audio/tone.wav -c:a libopus -y target/test-audio/tone.opus
+          ffmpeg -v error -i target/test-audio/tone.wav -c:a libmp3lame -y target/test-audio/tone.mp3
+          ffmpeg -v error -i target/test-audio/tone.wav -c:a flac -y target/test-audio/tone.flac
+          ffmpeg -v error -i target/test-audio/tone.wav -c:a libvorbis -y target/test-audio/tone.ogg
+          ffmpeg -v error -i target/test-audio/tone.wav -c:a alac -y target/test-audio/tone-alac.m4a
+          # No build-prefix loader path: exercise the portable copies and their RUNPATH.
+          env -u LD_LIBRARY_PATH python3 scripts/test-libmpv-linux.py \
+            dist/libmpv/libmpv.so target/test-audio/*
+
+      - name: Archive bundle and source materials
+        run: bash scripts/archive-release-linux.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-linux-x64
+          path: release/*
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Publish release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9][A-Za-z0-9._-]*$ ]] || { echo 'Invalid release tag'; exit 1; }
+          gh release create "$RELEASE_TAG" release/* \
+            --target "$GITHUB_SHA" \
+            --title "Linux x64 playback bundle $RELEASE_TAG" \
+            --notes-file RELEASE_NOTES.md
